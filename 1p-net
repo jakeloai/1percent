@@ -1,6 +1,8 @@
 #!/bin/bash
-# 1p-net - network-layer recon & scan (IPs, CIDRs, domains)
-# input : mixed targets.txt - IPs, CIDRs, or domains (one per line)
+# 1p-net - network-layer recon & scan (pure IP)
+# input : targets.txt - IPs, CIDRs, dash ranges (one per line). NO domains.
+#         this is the network-layer weapon: you feed it the CIDR/IP ranges
+#         explicitly listed in the program scope. web stuff belongs to 1p.
 # WARNING: only run against CIDRs explicitly listed in the program scope.
 #          cloud/CDN IPs outside the listed ranges are OUT of scope.
 set -uo pipefail
@@ -49,45 +51,25 @@ sort -u "$TARGETS" | grep -v '^\s*$' | grep -v '^\s*#' > "$DIR/targets_clean.txt
 log "dir: $DIR"
 log "targets: $(wc -l < "$DIR/targets_clean.txt")"
 
-# ---------- split: literal IPs (incl. ranges/CIDRs) vs domains ----------
+# ---------- filter: pure IP input only (incl. ranges/CIDRs) ----------
 # accepts: single IP, CIDR (1.1.1.1/26), dash range (1.1.1.1-2.2.2.2)
-# everything else is treated as a domain and resolved
-grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(-[0-9.]+|/[0-9]+)?$' "$DIR/targets_clean.txt" > "$DIR/ips_raw.txt" || true
-grep -E '^[0-9a-fA-F:]+(/[0-9]+)?$' "$DIR/targets_clean.txt" | grep -E ':' >> "$DIR/ips_raw.txt" || true
-touch "$DIR/ips_raw.txt"
-grep -vFxf "$DIR/ips_raw.txt" "$DIR/targets_clean.txt" > "$DIR/domains.txt" || true
-touch "$DIR/domains.txt"
+grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(-[0-9.]+|/[0-9]+)?$' "$DIR/targets_clean.txt" > "$DIR/ips.txt" || true
+grep -E '^[0-9a-fA-F:]+(/[0-9]+)?$' "$DIR/targets_clean.txt" | grep -E ':' >> "$DIR/ips.txt" || true
+touch "$DIR/ips.txt"
 
-# ---------- domain -> IP (dnsx A records) ----------
-if [ -s "$DIR/domains.txt" ]; then
-  log "resolving $(wc -l < "$DIR/domains.txt") domains -> A records"
-  dnsx -l "$DIR/domains.txt" -a -resp -silent 2>"$DIR/logs/dnsx.log" \
-    | awk '{print $2}' | tr -d '[]' | sort -u > "$DIR/ips_from_domains.txt"
-  # keep resolved pairs for reporting
-  dnsx -l "$DIR/domains.txt" -a -resp -silent 2>/dev/null > "$DIR/dns_map.txt" || true
-else
-  : > "$DIR/ips_from_domains.txt"
+# reject anything that is not an IP - domains belong to 1p
+grep -vFxf "$DIR/ips.txt" "$DIR/targets_clean.txt" > "$DIR/rejected.txt" 2>/dev/null || true
+touch "$DIR/rejected.txt"
+if [ -s "$DIR/rejected.txt" ]; then
+  log "rejected $(wc -l < "$DIR/rejected.txt") non-IP lines (see rejected.txt - 1p handles domains)"
 fi
-touch "$DIR/ips_from_domains.txt"
-
-cat "$DIR/ips_raw.txt" "$DIR/ips_from_domains.txt" | sort -u > "$DIR/ips.txt"
-log "ips: $(wc -l < "$DIR/ips.txt") (literal + resolved)"
 
 # ---------- PTR: IPs -> hostnames (forgotten internal infra intel) ----------
 if [ -s "$DIR/ips.txt" ]; then
   log "ptr sweep: $(wc -l < "$DIR/ips.txt") ips"
-  dnsx -l "$DIR/ips.txt" -ptr -resp -silent 2>/dev/null > "$DIR/ptr_records.txt" || true
+  dnsx -l "$DIR/ips.txt" -ptr -resp -silent 2>"$DIR/logs/dnsx.log" > "$DIR/ptr_records.txt" || true
   touch "$DIR/ptr_records.txt"
   log "ptr: $(grep -c . "$DIR/ptr_records.txt" 2>/dev/null || echo 0) records"
-fi
-
-# ---------- AXFR: zone transfer attempt on scoped domains ----------
-# a success here dumps every hostname in the zone - pure gold, zero cost
-if [ -s "$DIR/domains.txt" ]; then
-  log "axfr attempt: $(wc -l < "$DIR/domains.txt") domains"
-  dnsx -l "$DIR/domains.txt" -axfr -silent 2>/dev/null > "$DIR/axfr_records.txt" || true
-  touch "$DIR/axfr_records.txt"
-  log "axfr: $(grep -c . "$DIR/axfr_records.txt" 2>/dev/null || echo 0) records"
 fi
 
 # ---------- port scan (naabu) ----------
