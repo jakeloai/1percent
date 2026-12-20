@@ -73,6 +73,23 @@ touch "$DIR/ips_from_domains.txt"
 cat "$DIR/ips_raw.txt" "$DIR/ips_from_domains.txt" | sort -u > "$DIR/ips.txt"
 log "ips: $(wc -l < "$DIR/ips.txt") (literal + resolved)"
 
+# ---------- PTR: IPs -> hostnames (forgotten internal infra intel) ----------
+if [ -s "$DIR/ips.txt" ]; then
+  log "ptr sweep: $(wc -l < "$DIR/ips.txt") ips"
+  dnsx -l "$DIR/ips.txt" -ptr -resp -silent 2>/dev/null > "$DIR/ptr_records.txt" || true
+  touch "$DIR/ptr_records.txt"
+  log "ptr: $(grep -c . "$DIR/ptr_records.txt" 2>/dev/null || echo 0) records"
+fi
+
+# ---------- AXFR: zone transfer attempt on scoped domains ----------
+# a success here dumps every hostname in the zone - pure gold, zero cost
+if [ -s "$DIR/domains.txt" ]; then
+  log "axfr attempt: $(wc -l < "$DIR/domains.txt") domains"
+  dnsx -l "$DIR/domains.txt" -axfr -silent 2>/dev/null > "$DIR/axfr_records.txt" || true
+  touch "$DIR/axfr_records.txt"
+  log "axfr: $(grep -c . "$DIR/axfr_records.txt" 2>/dev/null || echo 0) records"
+fi
+
 # ---------- port scan (naabu) ----------
 log "port scan: naabu rate=$NAABU_RATE ports=$NAABU_PORTS"
 naabu -list "$DIR/ips.txt" \
