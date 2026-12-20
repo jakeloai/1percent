@@ -2,6 +2,8 @@
 
 Developed by AI, verified by [jakelo.ai](https://jakelo.ai/)
 
+https://github.com/jakeloai/1percent
+
 1p is a thin wrapper around ProjectDiscovery's tools (httpx, katana, nuclei).
 It is not a targeted pentesting framework. It bulk-scans a list of in-scope targets
 and surfaces the ~1% that are actually exploitable. Verify the finding by hand, then
@@ -53,6 +55,48 @@ Output per run: `out/hunt_<timestamp>/`
 - `httpx_full.txt` - live hosts with tech stack (pick your deep-dive targets)
 - `katana_urls.txt` - in-scope endpoints
 - `outof_scope.txt` - dropped URLs (check for false drops)
+
+## 1p-net (network layer)
+
+For programs that explicitly list **IP addresses or CIDR ranges** in scope.
+
+```bash
+1p-net targets.txt                       # mixed input, one per line
+NAABU_RATE=500 1p-net targets.txt        # slower, safer rate
+NAABU_PORTS=-1000 1p-net targets.txt     # scan top-1000 ports instead
+```
+
+`targets.txt` accepts any mix of:
+
+```javascript
+example.com                # domain -> resolved via dnsx before scanning
+sub.example.com
+1.1.1.1                    # single IP
+8.8.8.0/26                 # CIDR
+1.1.1.1-2.2.2.2            # dash range (naabu expands natively)
+2001:db8::/48              # IPv6 CIDR
+```
+
+Input split design - dnsx only accepts DNS names, never IPs:
+
+```javascript
+targets.txt
+  |-- IP / CIDR / range  --> naabu directly (no resolution needed)
+  `-- domains/hostnames  --> dnsx (A record) --> IPs --┐
+                                                      v
+  -> naabu     port scan (default top-100, rate-limited)
+  -> httpx     identify http(s) services on open host:port
+  -> nuclei    whole network/ template dir on all open host:port
+  -> out/net_<ts>/all_findings.jsonl
+```
+
+**Scope rules - read before running:**
+
+- Only scan CIDRs that are explicitly listed in the program scope.
+- CDN / cloud-provider IPs outside the listed ranges are out of scope.
+- An open port or an unauthenticated service is a finding by itself -
+do not browse the data behind it.
+- Keep the rate at or below what the program policy allows.
 
 ## Rules of engagement
 
