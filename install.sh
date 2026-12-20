@@ -7,7 +7,7 @@ DIR="${HOME}/.local/bin"
 [ "${1:-}" = "--dir" ] && [ -n "${2:-}" ] && DIR="$2"
 mkdir -p "$DIR"
 
-TOOLS="subfinder httpx katana nuclei"
+TOOLS="httpx katana nuclei"
 OS=$(uname -s)
 case "$OS" in
   Linux)  GOOS=linux ;;
