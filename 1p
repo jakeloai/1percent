@@ -1,0 +1,143 @@
+#!/bin/bash
+# 1p - bulk recon & scan wrapper around ProjectDiscovery tools
+# usage: 1p targets.txt [-H 'Header: value']...
+set -uo pipefail
+
+usage() {
+  echo "usage: 1p <targets.txt> [options]"
+  echo "  -H 'K: V'   custom header (repeatable)"
+  echo "  -v          version"
+  exit 0
+}
+
+[ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ] && usage
+if [ "${1:-}" = "-v" ] || [ "${1:-}" = "--version" ]; then
+  echo "1p v1.0 - https://jakelo.ai/"; exit 0
+fi
+
+HEADERS=()
+TARGETS=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -H) [ $# -lt 2 ] && { echo "[!] -H needs a value"; exit 1; }
+        HEADERS+=("-H" "$2"); shift 2 ;;
+    *)  [ -n "$TARGETS" ] && { echo "[!] too many args"; exit 1; }
+        TARGETS="$1"; shift ;;
+  esac
+done
+[ -z "$TARGETS" ] && { echo "[!] no targets file"; echo "usage: 1p targets.txt"; exit 1; }
+[ -f "$TARGETS" ] || { echo "[!] file not found: $TARGETS"; exit 1; }
+
+# httpx binary: PD version only.
+# pip httpx is a python library (no CLI binary) so it never lands in PATH;
+# if another non-PD httpx shadows ours, install.sh installs PD's as httpx-pd.
+is_pd_httpx() { command -v "$1" >/dev/null && "$1" -version 2>/dev/null | grep -q "Current Version"; }
+HTTPX_BIN="httpx"
+is_pd_httpx httpx || HTTPX_BIN="httpx-pd"
+
+log()  { echo "[1p] $*"; }
+need() { command -v "$1" >/dev/null || { log "missing dep: $1 (run install.sh)"; exit 1; }; }
+
+HTTPX_H=(); for ((i=0; i<${#HEADERS[@]}; i+=2)); do HTTPX_H+=("-H" "${HEADERS[i+1]}"); done
+KATANA_H=(); for ((i=0; i<${#HEADERS[@]}; i+=2)); do KATANA_H+=("-H" "${HEADERS[i+1]}"); done
+NUCLEI_H=(); for ((i=0; i<${#HEADERS[@]}; i+=2)); do NUCLEI_H+=("-H" "${HEADERS[i+1]}"); done
+
+DIR="out/hunt_$(date +%Y%m%d_%H%M)"
+mkdir -p "$DIR/logs"
+sort -u "$TARGETS" -o "$DIR/targets_clean.txt"
+
+awk '{
+  s=tolower($0)
+  sub(/^[a-z][a-z0-9+.-]*:\/\//, "", s)
+  sub(/[\/?#].*$/, "", s)
+  sub(/:[0-9]+$/, "", s)
+  if (s != "" && s !~ /^#/) print s
+}' "$DIR/targets_clean.txt" | sort -u > "$DIR/targets_hosts.txt"
+
+log "dir: $DIR"
+log "targets: $(grep -c . "$DIR/targets_hosts.txt")"
+
+# phase 0: live hosts
+need "$HTTPX_BIN"
+"$HTTPX_BIN" -l "$DIR/targets_clean.txt" \
+  -title -status-code -tech-detect -web-server \
+  -rl 200 -threads 50 -timeout 8 \
+  "${HTTPX_H[@]}" \
+  -o "$DIR/httpx_full.txt" 2>"$DIR/logs/httpx.log"
+[ -s "$DIR/httpx_full.txt" ] || { log "no live hosts - see logs/httpx.log"; exit 1; }
+awk '{print $1}' "$DIR/httpx_full.txt" | sort -u > "$DIR/live_hosts.txt"
+log "live: $(wc -l < "$DIR/live_hosts.txt")"
+
+# phase 1: crawl + scope filter
+need katana
+katana -list "$DIR/live_hosts.txt" \
+  -jc -kf all \
+  -d 5 -rl 100 -c 20 \
+  -ef png,css,jpg,jpeg,svg,woff,woff2,ico,mp4 \
+  "${KATANA_H[@]}" \
+  -duc -silent \
+  -o "$DIR/katana_raw.txt" 2>"$DIR/logs/katana.log"
+touch "$DIR/katana_raw.txt"
+
+awk '
+  NR==FNR { if ($0 != "") scopes[$0]=1; next }
+  {
+    url=$0
+    sub(/&quot;*$/, "", url)
+    sub(/"*$/, "", url)
+    sub(/[ \t\r\n]+$/, "", url)
+    if (url == "") next
+    host=url
+    sub(/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//, "", host)
+    sub(/[\/?#].*$/, "", host)
+    sub(/:[0-9]+$/, "", host)
+    host=tolower(host)
+    if (host == "") { print url >> "'"$DIR"'/outof_scope.txt"; next }
+    n=split(host, p, ".")
+    hit=0
+    for (i=n; i>=1; i--) {
+      d=""
+      for (j=i; j<=n; j++) d = d (d=="" ? "" : ".") p[j]
+      if (d in scopes) { hit=1; break }
+    }
+    if (hit) print url >> "'"$DIR"'/katana_urls.txt"
+    else    print url >> "'"$DIR"'/outof_scope.txt"
+  }
+' "$DIR/targets_hosts.txt" "$DIR/katana_raw.txt"
+
+sort -u "$DIR/katana_urls.txt" -o "$DIR/katana_urls.txt" 2>/dev/null
+touch "$DIR/katana_urls.txt"
+cat "$DIR/live_hosts.txt" "$DIR/katana_urls.txt" | sort -u > "$DIR/all_targets.txt"
+log "urls: $(wc -l < "$DIR/katana_urls.txt") in-scope ($(wc -l < "$DIR/outof_scope.txt" 2>/dev/null || echo 0) dropped)"
+
+# phase 2: nuclei
+need nuclei
+nuclei -l "$DIR/live_hosts.txt" \
+  -rl 300 -c 50 -bs 50 -mhe 20 -timeout 8 \
+  -stream -silent -duc \
+  "${NUCLEI_H[@]}" \
+  -jle "$DIR/p2a_full.jsonl" 2>"$DIR/logs/nuclei_a.log"
+log "2a full: $(wc -l < "$DIR/p2a_full.jsonl" 2>/dev/null || echo 0)"
+
+Y0=$(date +%Y); Y1=$((Y0-1)); Y2=$((Y0-2))
+nuclei -l "$DIR/katana_urls.txt" \
+  -t http/cves/$Y2/,http/cves/$Y1/,http/cves/$Y0/ \
+  -rl 80 -c 30 -mhe 20 -timeout 10 \
+  -stream -silent -duc \
+  "${NUCLEI_H[@]}" \
+  -jle "$DIR/p2b_cve.jsonl" 2>"$DIR/logs/nuclei_b.log"
+log "2b cve:  $(wc -l < "$DIR/p2b_cve.jsonl" 2>/dev/null || echo 0)"
+
+grep "=" "$DIR/katana_urls.txt" | sort -u > "$DIR/params.txt"
+if [ -s "$DIR/params.txt" ]; then
+  nuclei -l "$DIR/params.txt" -dast \
+    -tags sqli,xss,lfi \
+    -rl 50 -c 20 \
+    -silent -duc \
+    "${NUCLEI_H[@]}" \
+    -jle "$DIR/p2c_dast.jsonl" 2>"$DIR/logs/dast.log"
+fi
+log "2c dast: $(wc -l < "$DIR/p2c_dast.jsonl" 2>/dev/null || echo 0)"
+
+cat "$DIR"/p2*.jsonl 2>/dev/null > "$DIR/all_findings.jsonl"
+log "done -> $DIR/all_findings.jsonl"
