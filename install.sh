@@ -7,7 +7,7 @@ DIR="${HOME}/.local/bin"
 [ "${1:-}" = "--dir" ] && [ -n "${2:-}" ] && DIR="$2"
 mkdir -p "$DIR"
 
-TOOLS="httpx katana nuclei naabu dnsx"
+TOOLS="httpx katana nuclei"
 OS=$(uname -s)
 case "$OS" in
   Linux)  GOOS=linux ;;
@@ -52,11 +52,10 @@ fetch() {  # fetch <tool>
 
 for t in $TOOLS; do fetch "$t"; done
 
-# install 1p + 1p-net
+# install 1p
 cp "$(dirname "$0")/1p" "$DIR/1p"
-cp "$(dirname "$0")/1p-net" "$DIR/1p-net"
-chmod +x "$DIR/1p" "$DIR/1p-net"
-echo "[+] 1p and 1p-net installed"
+chmod +x "$DIR/1p"
+echo "[+] 1p installed"
 
 # PATH check
 case ":$PATH:" in
