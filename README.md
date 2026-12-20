@@ -2,9 +2,7 @@
 
 Developed by AI, verified by [jakelo.ai](https://jakelo.ai/)
 
-https://github.com/jakeloai/1percent
-
-1p is a thin wrapper around ProjectDiscovery's tools (subfinder, httpx, katana, nuclei).
+1p is a thin wrapper around ProjectDiscovery's tools (httpx, katana, nuclei).
 It is not a targeted pentesting framework. It bulk-scans a list of in-scope targets
 and surfaces the ~1% that are actually exploitable. Verify the finding by hand, then
 submit to a VDP or BBP to build reputation fast.
@@ -39,8 +37,7 @@ names the ProjectDiscovery one `httpx-pd` and `1p` picks it up automatically.
 ## What it does
 
 ```javascript
-targets.txt
-  -> subfinder-ready host list
+targets.txt      <- pre-enumerated hosts, one per line (you bring these)
   -> httpx        live hosts + tech stack
   -> katana       crawl (JS, known-files, forms)
   -> awk filter   strip out-of-scope URLs + junk (single pass, ~0.2s/50k urls)
